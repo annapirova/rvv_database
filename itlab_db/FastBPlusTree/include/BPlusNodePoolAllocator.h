@@ -3,87 +3,90 @@
 #include <cstdlib>
 #include <new>
 
-template <typename NodeType, size_t NodesPerChunk = 16>
+template <typename NodeType, size_t NodesPerPool = 16>
 class BPlusNodePoolAllocator {
-  // Структура чанка (большого блока памяти)
-  struct Chunk {
-    Chunk* next_chunk;
-    alignas(NodeType) char data[sizeof(NodeType) * NodesPerChunk];
+  // РЎС‚СЂСѓРєС‚СѓСЂР° pool (Р±РѕР»СЊС€РѕРіРѕ Р±Р»РѕРєР° РїР°РјСЏС‚Рё)
+  struct Pool {
+    Pool* next_pool;
+    alignas(NodeType) char data[sizeof(NodeType) * NodesPerPool];
   };
 
-  // Объединение для реализации Free List без лишних затрат памяти
+  // РћР±СЉРµРґРёРЅРµРЅРёРµ РґР»СЏ СЂРµР°Р»РёР·Р°С†РёРё Free List Р±РµР· Р»РёС€РЅРёС… Р·Р°С‚СЂР°С‚ РїР°РјСЏС‚Рё
   union Slot {
     NodeType node;
     Slot* next_free;
+
+    Slot() {}
+    ~Slot() {}
   };
 
-  Chunk* head_chunk;     // Указатель на первый выделенный чанк
-  Slot* free_list_head;  // Голова списка свободных узлов
-  size_t current_index;  // Индекс следующего свободного слота в текущем чанке
+  Pool* head_pool;     // РЈРєР°Р·Р°С‚РµР»СЊ РЅР° РїРµСЂРІС‹Р№ РІС‹РґРµР»РµРЅРЅС‹Р№ С‡Р°РЅРє
+  Slot* free_list_head;  // Р“РѕР»РѕРІР° СЃРїРёСЃРєР° СЃРІРѕР±РѕРґРЅС‹С… СѓР·Р»РѕРІ
+  size_t current_index;  // РРЅРґРµРєСЃ СЃР»РµРґСѓСЋС‰РµРіРѕ СЃРІРѕР±РѕРґРЅРѕРіРѕ СЃР»РѕС‚Р° РІ С‚РµРєСѓС‰РµРј С‡Р°РЅРєРµ
 
-  // Выделение нового чанка памяти
-  void allocate_new_chunk() {
-    // Выделяем сырую память. Используем std::malloc, так как new может
-    // вызывать конструкторы, а нам нужна просто сырая память.
-    Chunk* new_chunk = static_cast<Chunk*>(std::malloc(sizeof(Chunk)));
-    if (!new_chunk) throw std::bad_alloc();
+  // Р’С‹РґРµР»РµРЅРёРµ РЅРѕРІРѕРіРѕ С‡Р°РЅРєР° РїР°РјСЏС‚Рё
+  void allocate_new_pool() {
+    // Р’С‹РґРµР»СЏРµРј СЃС‹СЂСѓСЋ РїР°РјСЏС‚СЊ СЃ СѓС‡РµС‚РѕРј СЃС‚СЂРѕРіРѕРіРѕ РІС‹СЂР°РІРЅРёРІР°РЅРёСЏ (РЅР°РїСЂРёРјРµСЂ, 64 Р±Р°Р№С‚Р°)
+    Pool* new_pool = static_cast<Pool*>(::operator new(sizeof(Pool), std::align_val_t{alignof(Pool)}));
+    if (!new_pool) throw std::bad_alloc();
 
-    new_chunk->next_chunk = head_chunk;
-    head_chunk = new_chunk;
+    new_pool->next_pool = head_pool;
+    head_pool = new_pool;
     current_index = 0;
   }
 
 public:
   BPlusNodePoolAllocator()
-      : head_chunk(nullptr),
+      : head_pool(nullptr),
         free_list_head(nullptr),
-        current_index(NodesPerChunk) {}
+        current_index(NodesPerPool) {}
 
   ~BPlusNodePoolAllocator() {
-    // Освобождение всех чанков
-    Chunk* current = head_chunk;
+    // РћСЃРІРѕР±РѕР¶РґРµРЅРёРµ РІСЃРµС… С‡Р°РЅРєРѕРІ
+    Pool* current = head_pool;
     while (current) {
-      Chunk* next = current->next_chunk;
-      std::free(current);
+      Pool* next = current->next_pool;
+      // РћСЃРІРѕР±РѕР¶РґР°РµРј СЃ С‚РµРј Р¶Рµ РІС‹СЂР°РІРЅРёРІР°РЅРёРµРј
+      ::operator delete(current, std::align_val_t{alignof(Pool)});
       current = next;
     }
   }
 
-  // Запрет копирования
-  BPlusNodePoolAllocator<NodeType, NodesPerChunk>(
-      const BPlusNodePoolAllocator<NodeType, NodesPerChunk>&) = delete;
-  BPlusNodePoolAllocator<NodeType, NodesPerChunk>& operator=(
-      const BPlusNodePoolAllocator<NodeType, NodesPerChunk>&) = delete;
+  // Р—Р°РїСЂРµС‚ РєРѕРїРёСЂРѕРІР°РЅРёСЏ
+  BPlusNodePoolAllocator<NodeType, NodesPerPool>(
+      const BPlusNodePoolAllocator<NodeType, NodesPerPool>&) = delete;
+  BPlusNodePoolAllocator<NodeType, NodesPerPool>& operator=(
+      const BPlusNodePoolAllocator<NodeType, NodesPerPool>&) = delete;
 
-  // Выделение памяти под один узел
+  // Р’С‹РґРµР»РµРЅРёРµ РїР°РјСЏС‚Рё РїРѕРґ РѕРґРёРЅ СѓР·РµР»
   NodeType* allocate() {
-    // 1. Сначала проверяем Free List (освобождённые ранее узлы)
+    // 1. РЎРЅР°С‡Р°Р»Р° РїСЂРѕРІРµСЂСЏРµРј Free List (РѕСЃРІРѕР±РѕР¶РґС‘РЅРЅС‹Рµ СЂР°РЅРµРµ СѓР·Р»С‹)
     if (free_list_head) {
       Slot* free_slot = free_list_head;
       free_list_head = free_list_head->next_free;
       return &(free_slot->node);
     }
 
-    // 2. Если Free List пуст, берем из текущего чанка
-    if (current_index >= NodesPerChunk) {
-      allocate_new_chunk();
+    // 2. Р•СЃР»Рё Free List РїСѓСЃС‚, РІС‹РґРµР»СЏРµРј РЅРѕРІС‹Р№ pool
+    if (current_index >= NodesPerPool) {
+      allocate_new_pool();
     }
 
-    Slot* slots = reinterpret_cast<Slot*>(head_chunk->data);
+    Slot* slots = reinterpret_cast<Slot*>(head_pool->data);
     NodeType* allocated_node = &(slots[current_index].node);
     current_index++;
 
     return allocated_node;
   }
 
-  // Освобождение памяти узла (возврат в Free List)
+  // РћСЃРІРѕР±РѕР¶РґРµРЅРёРµ РїР°РјСЏС‚Рё СѓР·Р»Р° (РІРѕР·РІСЂР°С‚ РІ Free List)
   void deallocate(NodeType* node_ptr) {
     if (!node_ptr) return;
 
-    // Преобразуем указатель на узел обратно в указатель на слот
+    // РџСЂРµРѕР±СЂР°Р·СѓРµРј СѓРєР°Р·Р°С‚РµР»СЊ РЅР° СѓР·РµР» РѕР±СЂР°С‚РЅРѕ РІ СѓРєР°Р·Р°С‚РµР»СЊ РЅР° СЃР»РѕС‚
     Slot* slot_ptr = reinterpret_cast<Slot*>(node_ptr);
 
-    // Вставляем в начало Free List
+    // Р’СЃС‚Р°РІР»СЏРµРј РІ РЅР°С‡Р°Р»Рѕ Free List
     slot_ptr->next_free = free_list_head;
     free_list_head = slot_ptr;
   }

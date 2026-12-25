@@ -91,6 +91,7 @@ if (WITH_SQLPARSER)
         COMMAND ${CMAKE_COMMAND} -E copy 
             "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/sql-parser/libsqlparser.a" 
             "${CMAKE_BINARY_DIR}/thirdparty/lib/libsqlparser.a"
+        BYPRODUCTS "${CMAKE_BINARY_DIR}/thirdparty/lib/libsqlparser.a"
         COMMENT "Building sql-parser via its own Makefile..."
         VERBATIM
     )

@@ -8,8 +8,7 @@
 #include <vector>
 #include <string>
 
-class Table
-{
+class Table {
     std::string table_name;
     std::vector<std::string> column_names_;
     std::vector<DataType> column_types_;
@@ -47,6 +46,11 @@ public:
 
     Column& get_column(size_t chunk_id, size_t column_id) {
         return chunks.at(chunk_id).get_column(column_id);
+    }
+
+    size_t total_rows() const noexcept {
+      if (chunks.empty()) return 0;
+      return (chunks.size() - 1) * Column::MAX_ROWS + chunks.back().get_rows_count();
     }
 
     const Column& get_column(size_t chunk_id, size_t column_id) const {

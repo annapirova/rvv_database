@@ -12,8 +12,8 @@
 *.userosscache
 *.sln.docstates
 *.env
-build/
 thirdparty/
+.vscode/
 
 # User-specific files (MonoDevelop/Xamarin Studio)
 *.userprefs

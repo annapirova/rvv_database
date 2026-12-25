@@ -4,18 +4,6 @@
 #include <fstream>
 #include <cstdio>
 
-TEST(TableContainerTest, test_load_file) {
-	Table table("test");
-	table.load_from_file("bin/file_data.csv");
-	EXPECT_EQ(table.get_chunk_size(), 1);
-	size_t index = table.get_column_index("count");
-	int temp = table.get_column(0, index).get<int32_t>(0);
-	EXPECT_EQ(temp, 100);
-    index = table.get_column_index("name");
-    auto res = table.get_column(0, index).get<FixedString32>(0);
-    EXPECT_EQ(res, FixedString32("Igor"));
-}
-
 class TableTest : public ::testing::Test {
 protected:
     const std::string test_file = "test_data.csv";

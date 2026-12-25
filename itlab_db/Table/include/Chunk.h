@@ -3,19 +3,21 @@
 #include <stdexcept>
 #include <vector>
 #include <string>
+#include <bitset>
 
 class Chunk {
     std::vector<Column> columns;
+    std::bitset<Column::MAX_ROWS> alive_rows;
 
-public:
-
+ public:
     Chunk() = default;
     Chunk(const Chunk&) = delete; // Запрещаем копирование
     Chunk& operator=(const Chunk&) = delete; // Запрещаем присваивание
-    Chunk(Chunk&& other) noexcept : columns(std::move(other.columns)) {}
+    Chunk(Chunk&& other) noexcept : columns(std::move(other.columns)), alive_rows(std::move(other.alive_rows)) {}
     Chunk& operator=(Chunk&& other) noexcept {
         if (this != &other) {
             columns = std::move(other.columns);
+            alive_rows = std::move(other.alive_rows);
         }
         return *this;
     }
