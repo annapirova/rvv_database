@@ -3,8 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <iostream>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "BPlusNodePoolAllocator.h"
@@ -24,15 +25,14 @@ class InternalBPlusNode {
   InternalBPlusNode() : num_keys(0) {}
   ~InternalBPlusNode() = default;
 
-  bool insert(const Key& key, uint64_t value);
-  bool remove(const Key& key);
+  bool insert(const Key& key, void* child);
 
-  // Безветвящийся линейный поиск
-  // Возвращает первый индекс i, где keys[i] >= target (аналог std::lower_bound)
-  size_t find_index(const Key& target) const noexcept {
+  // Безветвящийся линейный поиск: число ключей <= target (upper-bound позиция для спуска).
+  // Возвращает индекс ребёнка, по которому нужно идти для target.
+  size_t find_child_index(const Key& target) const noexcept {
     size_t idx = 0;
     for (size_t i = 0; i < num_keys; ++i) {
-      // Нет ветвления if/else — компилятор использует инструкцию CMOV или SIMD
+      // Нет ветвления if/else — компилятор использует CMOV/SETcc
       idx += (keys[i] <= target);
     }
     return idx;
@@ -51,25 +51,17 @@ class LeafBPlusNode {
 
  public:
   LeafBPlusNode() : num_keys(0), prev(nullptr), next(nullptr) {}
-  ~LeafBPlusNode() {
-    if (prev) {
-      prev->next = next;
-    }
-    if (next) {
-      next->prev = prev;
-    }
-  }
+  ~LeafBPlusNode() = default;
 
   bool insert(const Key& key, uint64_t value);
-  bool remove(const Key& key);
+  bool erase(const Key& key);
 
-  // Безветвящийся линейный поиск
-  // Возвращает первый индекс i, где keys[i] >= target (аналог std::lower_bound)
+  // Безветвящийся линейный поиск: lower_bound (первый индекс, где keys[i] >= target).
   size_t find_index(const Key& target) const noexcept {
     size_t idx = 0;
     for (size_t i = 0; i < num_keys; ++i) {
-      // Нет ветвления if/else — компилятор использует инструкцию CMOV или SIMD
-      idx += (keys[i] <= target);
+      // Нет ветвления if/else — компилятор использует CMOV/SETcc
+      idx += (keys[i] < target);
     }
     return idx;
   }
@@ -87,8 +79,8 @@ class FastBPlusTree {
   // Вспомогательные функции обхода и разделения
   LeafBPlusNode<Key>* find_leaf(const Key& key) const noexcept;
   std::pair<Key, LeafBPlusNode<Key>*> split_leaf(LeafBPlusNode<Key>* left_leaf, const Key& key, uint64_t value);
-  void split_internal(InternalBPlusNode<Key>* left_node, const Key& key, void* right_node);
-  void insert_into_parent(void* left_node, void* right_node);
+  std::pair<Key, InternalBPlusNode<Key>*> split_internal(InternalBPlusNode<Key>* left_node, const Key& key,
+                                                         void* child);
 
   // Вспомогательный метод для выбора нужного пула на этапе компиляции
   template <typename NodeType>
@@ -109,7 +101,7 @@ class FastBPlusTree {
 
   void insert(const Key& key, uint64_t value);
   uint64_t* search(const Key& key);
-  void remove(const Key& key);
+  bool erase(const Key& key);
   std::vector<uint64_t> range_search(const Key& start, const Key& end);
 };
 
@@ -123,7 +115,7 @@ inline LeafBPlusNode<Key>* FastBPlusTree<Key>::find_leaf(const Key& key) const n
 
   for (uint8_t level = 0; level < height; ++level) {
     auto* internal_node = static_cast<InternalBPlusNode<Key>*>(current_node);
-    size_t idx = internal_node->find_index(key);
+    size_t idx = internal_node->find_child_index(key);
     current_node = internal_node->children[idx];
   }
   return static_cast<LeafBPlusNode<Key>*>(current_node);
@@ -167,6 +159,43 @@ inline std::pair<Key, LeafBPlusNode<Key>*> FastBPlusTree<Key>::split_leaf(LeafBP
 }
 
 template <typename Key>
+inline std::pair<Key, InternalBPlusNode<Key>*> FastBPlusTree<Key>::split_internal(InternalBPlusNode<Key>* left_node,
+                                                                                  const Key& key, void* child) {
+  auto* right_node = create_node<InternalBPlusNode<Key>>();
+
+  Key temp_keys[N + 1];
+  void* temp_children[N + 2];
+
+  size_t idx = left_node->find_child_index(key);
+
+  // 1. Ключи: до idx, новый ключ, после idx
+  std::memcpy(temp_keys, left_node->keys, sizeof(Key) * idx);
+  temp_keys[idx] = key;
+  std::memcpy(temp_keys + idx + 1, left_node->keys + idx, sizeof(Key) * (left_node->num_keys - idx));
+
+  // 2. Дети: до idx + 1, новый правый ребёнок, остальные дети
+  std::memcpy(temp_children, left_node->children, sizeof(void*) * (idx + 1));
+  temp_children[idx + 1] = child;
+  std::memcpy(temp_children + idx + 2, left_node->children + idx + 1, sizeof(void*) * (left_node->num_keys - idx));
+
+  // 3. Делим пополам: средний ключ temp_keys[mid] уходит наверх
+  size_t mid = (N + 1) / 2;
+  Key up_key = temp_keys[mid];
+
+  left_node->num_keys = static_cast<uint16_t>(mid);
+  right_node->num_keys = static_cast<uint16_t>(N - mid);  // На 1 меньше, так как mid ушёл наверх
+
+  std::memcpy(left_node->keys, temp_keys, sizeof(Key) * left_node->num_keys);
+  std::memcpy(left_node->children, temp_children, sizeof(void*) * (left_node->num_keys + 1));
+
+  // В правый узел копируем ключи строго ПОСЛЕ mid (mid + 1)
+  std::memcpy(right_node->keys, temp_keys + mid + 1, sizeof(Key) * right_node->num_keys);
+  std::memcpy(right_node->children, temp_children + mid + 1, sizeof(void*) * (right_node->num_keys + 1));
+
+  return {up_key, right_node};
+}
+
+template <typename Key>
 inline void FastBPlusTree<Key>::insert(const Key& key, uint64_t value) {
   if (!root) [[unlikely]] {
     auto* new_leaf = create_node<LeafBPlusNode<Key>>();
@@ -184,13 +213,13 @@ inline void FastBPlusTree<Key>::insert(const Key& key, uint64_t value) {
   for (uint8_t level = 0; level < height; ++level) {
     auto* internal = static_cast<InternalBPlusNode<Key>*>(curr);
     path[path_len++] = internal;  // Сохраняем родителя на уровне
-    size_t idx = internal->find_index(key);
+    size_t idx = internal->find_child_index(key);
     curr = internal->children[idx];
   }
 
   auto* left_leaf = static_cast<LeafBPlusNode<Key>*>(curr);
 
-  // 2. Быстрый путь (95%+ случаев): в листе есть место
+  // 2. Быстрый путь (болшинство случаев): в листе есть место
   if (left_leaf->insert(key, value)) {
     return;
   }
@@ -198,24 +227,24 @@ inline void FastBPlusTree<Key>::insert(const Key& key, uint64_t value) {
   // 3. Лист переполнен: расщепляем его и получаем новый правый лист
   auto [up_key, right_leaf] = split_leaf(left_leaf, key, value);
 
-  // insert_into_parent(left_leaf, right_leaf);
+  void* right_child = right_leaf;  // Для вставки в родителя
 
   // 4. Поднимаемся вверх по стеку родителей (от листа к корню)
   while (path_len > 0) {
     InternalBPlusNode<Key>* parent = path[--path_len];
 
-    // Пытаемся вставить (up_key, right_leaf) в родителя
-    if (parent->insert(right_leaf->keys[0], right_leaf)) {
-      return;  // В родителе хватило места — расщепление остановлено!
+    // Пытаемся вставить (up_key, right_child) в родителя
+    if (parent->insert(up_key, right_child)) {
+      return;  // В родителе хватило места — расщепление остановлено
     }
 
     // Родитель тоже переполнен — расщепляем его и идем на уровень выше
-    auto split_res = split_internal(parent, up_key, right_leaf);
-    up_key = split_res.first;
-    right_child = split_res.second;
+    auto [new_up_key, new_right_internal] = split_internal(parent, up_key, right_child);
+    up_key = new_up_key;
+    right_child = new_right_internal;
   }
 
-  // 5. Если мы вышли из цикла while — значит расщепился сам корень!
+  // 5. Если мы вышли из цикла while — значит расщепился сам корень
   // Создаем новый корень на уровень выше
   auto* new_root = create_node<InternalBPlusNode<Key>>();
   new_root->keys[0] = up_key;
@@ -224,7 +253,7 @@ inline void FastBPlusTree<Key>::insert(const Key& key, uint64_t value) {
   new_root->num_keys = 1;
 
   root = new_root;
-  height++;  // Высота дерева выросла на 1
+  height++;  // Высота дерева выросла
 }
 
 template <typename Key>
@@ -233,7 +262,40 @@ inline uint64_t* FastBPlusTree<Key>::search(const Key& key) {
   if (!leaf) {
     return nullptr;
   }
-  return &leaf->values[leaf->find_index(key)];
+  size_t idx = leaf->find_index(key);
+  if (idx < leaf->num_keys && leaf->keys[idx] == key) {
+    return &leaf->values[idx];
+  }
+  return nullptr;
+}
+
+template <typename Key>
+inline bool FastBPlusTree<Key>::erase(const Key& key) {
+  auto* leaf = find_leaf(key);
+  if (!leaf) return false;
+
+  return leaf->erase(key);
+}
+
+template <typename Key>
+inline std::vector<uint64_t> FastBPlusTree<Key>::range_search(const Key& start, const Key& end) {
+  std::vector<uint64_t> res;
+  auto* leaf = find_leaf(start);
+  if (!leaf) {
+    return res;
+  }
+  size_t idx = leaf->find_index(start);
+  while (leaf) {
+    for (; idx < leaf->num_keys && leaf->keys[idx] <= end; ++idx) {
+      res.push_back(leaf->values[idx]);
+    }
+    if (idx < leaf->num_keys && leaf->keys[idx] > end) {
+      break;  // Достигнут конец диапазона
+    }
+    leaf = leaf->next;
+    idx = 0;  // Начинаем с начала следующего листа
+  }
+  return res;
 }
 
 template <typename Key>
@@ -264,14 +326,14 @@ inline void FastBPlusTree<Key>::destroy_node(NodeType* node) {
 
 template <typename Key>
 inline bool LeafBPlusNode<Key>::insert(const Key& key, uint64_t value) {
-  if (num_keys >= N) {
-    return false;  // Лист переполнен
-  }
-
   size_t idx = find_index(key);
   if (idx < num_keys && keys[idx] == key) {
     values[idx] = value;  // Обновляем существующий ключ
     return true;
+  }
+
+  if (num_keys >= N) {
+    return false;  // Лист переполнен
   }
 
   // Сдвигаем ключи и values вправо, чтобы освободить место для нового элемента
@@ -281,5 +343,48 @@ inline bool LeafBPlusNode<Key>::insert(const Key& key, uint64_t value) {
   keys[idx] = key;
   values[idx] = value;
   num_keys++;
+  return true;
+}
+
+template <typename Key>
+inline bool LeafBPlusNode<Key>::erase(const Key& key) {
+  size_t idx = find_index(key);
+
+  // Ключ не найден
+  if (idx >= num_keys || keys[idx] != key) {
+    return false;
+  }
+
+  size_t elements_to_move = num_keys - idx - 1;
+  if (elements_to_move > 0) {
+    std::memmove(&keys[idx], &keys[idx + 1], elements_to_move * sizeof(Key));
+    std::memmove(&values[idx], &values[idx + 1], elements_to_move * sizeof(uint64_t));
+  }
+
+  num_keys--;
+  return true;
+}
+
+template <typename Key>
+inline bool InternalBPlusNode<Key>::insert(const Key& key, void* child) {
+  // Если узел полон, сигнализируем дереву, что нужен split_internal
+  if (num_keys >= N) {
+    return false;
+  }
+
+  size_t idx = find_child_index(key);
+  size_t elements_to_move = num_keys - idx;
+
+  if (elements_to_move > 0) {
+    // 1. Сдвигаем ключи начиная с idx
+    std::memmove(&keys[idx + 1], &keys[idx], elements_to_move * sizeof(Key));
+    // 2. Сдвигаем детей начиная с idx + 1
+    std::memmove(&children[idx + 2], &children[idx + 1], elements_to_move * sizeof(void*));
+  }
+
+  keys[idx] = key;
+  children[idx + 1] = child;
+  num_keys++;
+
   return true;
 }

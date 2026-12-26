@@ -115,3 +115,7 @@ add_subdirectory(apps)
 if (WITH_TESTS)
 	add_subdirectory(tests)
 endif()
+
+if (WITH_BENCHMARK)
+	add_subdirectory(benchmarks)
+endif()
