@@ -1,57 +1,103 @@
 #pragma once
 #include "Chunk.h"
+#include <utility>
 
+// Логическое представление одной колонки поверх всех чанков таблицы.
+// Индексация идёт по ЛОГИЧЕСКИМ живым строкам (плотный порядок, задаваемый
+// std::byte-маской каждого чанка), а не по физическим слотам.
 class LogicalColumnView {
-    const std::vector<Chunk>& chunks_;
-    size_t col_index_;
+    std::vector<Chunk>& chunks_;
+    size_t column_index_;
     DataType type_;
 
+    // Преобразование глобального логического номера живой строки в (chunk_id, physical_row)
+    std::pair<size_t, size_t> locate(size_t global_logical_row) const {
+        for (size_t chunk_id = 0; chunk_id < chunks_.size(); ++chunk_id) {
+            const size_t alive_in_chunk = chunks_[chunk_id].alive_count();
+            if (global_logical_row < alive_in_chunk) {
+                return {chunk_id, chunks_[chunk_id].logical_to_physical(global_logical_row)};
+            }
+            global_logical_row -= alive_in_chunk;
+        }
+        throw std::out_of_range("Global logical row id is out of range!");
+    }
+
 public:
-    LogicalColumnView(const std::vector<Chunk>& chunks, size_t col_idx, DataType type)
-        : chunks_(chunks), col_index_(col_idx), type_(type) {
+    LogicalColumnView(std::vector<Chunk>& chunks, size_t column_index, DataType column_type)
+        : chunks_(chunks), column_index_(column_index), type_(column_type) {
     }
 
-    // Получение значения по глобальному индексу строки
-    template<typename T>
-    const T& get(size_t global_row_id) const;
-
-    // Установка значения по глобальному индексу строки
-    template<typename T>
-    void set(size_t global_row_id, const T& value) const;
-
-    // Добавляет элемент в колонку, проверяя, не превышен ли лимит
-    template<typename T>
-    size_t append(const T& value) {
-        if (is_full()) throw std::out_of_range("LogicalColumn is full!");
-        chunks_.back().get_column(col_index_).append(value);
-        return total_rows() - 1;
+    template <typename ValueType>
+    const ValueType& get(size_t global_logical_row) const {
+        const auto [chunk_id, physical_row] = locate(global_logical_row);
+        return chunks_.at(chunk_id).get_column(column_index_).get<ValueType>(physical_row);
     }
 
-    template<typename T> std::pair<T*, size_t> get_chunk_data(size_t chunk_id) const;
+    template <typename ValueType>
+    void set(size_t global_logical_row, const ValueType& value) {
+        const auto [chunk_id, physical_row] = locate(global_logical_row);
+        chunks_.at(chunk_id).get_column(column_index_).set<ValueType>(physical_row, value);
+        chunks_.at(chunk_id).rebuild_zone_maps();
+    }
+
+    // Добавляет значение в первый чанк со свободным слотом и поднимает бит в маске.
+    // Если слот новый, все колонки чанка синхронно получают строку по умолчанию.
+    template <typename ValueType>
+    size_t append(const ValueType& value) {
+        size_t logical_rows_before = 0;
+        for (Chunk& chunk : chunks_) {
+            const std::optional<size_t> free_slot = chunk.alive_mask().find_first_unset();
+            if (free_slot.has_value()) {
+                const size_t physical_row = *free_slot;
+                Column& column = chunk.get_column(column_index_);
+                if (physical_row == chunk.get_rows_count()) {
+                    chunk.append_default_row();
+                }
+                column.set<ValueType>(physical_row, value);
+                if (!chunk.is_alive(physical_row)) {
+                    chunk.set_alive(physical_row, true);
+                } else {
+                    chunk.rebuild_zone_maps();
+                }
+                return logical_rows_before + *chunk.physical_to_logical(physical_row);
+            }
+            logical_rows_before += chunk.alive_count();
+        }
+        throw std::out_of_range("LogicalColumn is full!");
+    }
+
+    // Быстрый последовательный проход по живым строкам: один проход по маскам чанков,
+    // без повторного поиска (chunk_id, physical_row) для каждой строки.
+    template <typename ValueType, typename Consumer>
+    void for_each(Consumer&& consumer) const {
+        for (const Chunk& chunk : chunks_) {
+            const Column& column = chunk.get_column(column_index_);
+            for (const size_t physical_row : chunk.alive_positions()) {
+                consumer(column.get<ValueType>(physical_row));
+            }
+        }
+    }
+
+    template <typename ValueType>
+    std::pair<const ValueType*, size_t> get_chunk_data(size_t chunk_id) const {
+        const Column& column = chunks_.at(chunk_id).get_column(column_index_);
+        return std::make_pair(column.getDataT<ValueType>(), column.get_row_count());
+    }
 
     size_t total_rows() const noexcept {
-        if (chunks_.empty()) return 0;
-        return (chunks_.size() - 1) * Column::MAX_ROWS + chunks_.back().get_rows_count();
+        size_t total = 0;
+        for (const Chunk& chunk : chunks_) total += chunk.get_rows_count();
+        return total;
+    }
+
+    size_t alive_rows() const noexcept {
+        size_t total = 0;
+        for (const Chunk& chunk : chunks_) total += chunk.alive_count();
+        return total;
     }
 
     DataType type() const noexcept { return type_; }
-    bool is_full() const noexcept { return chunks_.back().get_rows_count() >= Column::MAX_ROWS; }
-    bool is_empty() const noexcept { return chunks_.front().get_rows_count() == 0; }
+    size_t column_index() const noexcept { return column_index_; }
+    bool is_empty() const noexcept { return alive_rows() == 0; }
+    bool is_full() const noexcept { return chunks_.empty() || chunks_.back().is_full(); }
 };
-
-template<typename T>
-inline const T& LogicalColumnView::get(size_t global_row_id) const {
-    return chunks_.at(global_row_id / Column::MAX_ROWS).get_column(col_index_).get<T>(global_row_id % Column::MAX_ROWS);
-}
-
-template<typename T>
-inline void LogicalColumnView::set(size_t global_row_id, const T& value) const {
-    if (global_row_id >= total_rows()) throw std::out_of_range("Global row id is out of range!");
-    chunks_.at(global_row_id / Column::MAX_ROWS).get_column(col_index_).set<T>(global_row_id % Column::MAX_ROWS, value);
-}
-
-template<typename T>
-inline std::pair<T*, size_t> LogicalColumnView::get_chunk_data(size_t chunk_id) const {
-    Column& col = chunks_.at(chunk_id).get_column(col_index_);
-    return std::make_pair(col.getDataT<T>(), col.get_row_count());
-}

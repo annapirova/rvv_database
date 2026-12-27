@@ -1,0 +1,32 @@
+# Автономная конфигурация Doxygen.
+# Запуск из корня репозитория: doxygen docs/Doxyfile
+# Результат: build/docs/html/index.html (или задайте OUTPUT_DIRECTORY вручную).
+PROJECT_NAME           = "InMemoryDB"
+PROJECT_BRIEF          = "In-memory columnar database: B+ tree, pool allocator, chunked storage"
+OUTPUT_DIRECTORY       = build/docs
+CREATE_SUBDIRS         = NO
+GENERATE_HTML          = YES
+HTML_OUTPUT            = html
+GENERATE_LATEX         = NO
+GENERATE_MAN           = NO
+GENERATE_RTF           = NO
+USE_MDFILE_AS_MAINPAGE = docs/README.md
+INPUT                  = docs itlab_db
+FILE_PATTERNS          = *.h *.hpp *.cpp *.md
+RECURSIVE              = YES
+EXCLUDE_PATTERNS       = */thirdparty/* */build/*
+EXCLUDE                = docs/DS\ and\ algorithms.md
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = YES
+EXTRACT_STATIC         = YES
+JAVADOC_AUTOBRIEF      = YES
+QT_AUTOBRIEF           = YES
+OPTIMIZE_OUTPUT_FOR_C  = NO
+MARKDOWN_SUPPORT       = YES
+AUTOLINK_SUPPORT       = YES
+SOURCE_BROWSER         = YES
+INLINE_SOURCES         = NO
+HAVE_DOT               = NO
+QUIET                  = YES
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = NO

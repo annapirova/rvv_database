@@ -100,6 +100,39 @@ BENCHMARK_REGISTER_F(TreeInsertFixture, SequentialOrder)
     ->Arg(65536)
     ->Unit(benchmark::kMicrosecond);
 
+// Эталон std::map на вставке: те же ключи и порядок, что у FastBPlusTree.
+BENCHMARK_DEFINE_F(TreeInsertFixture, StdMapRandomOrder)(benchmark::State& state) {
+  for (auto _ : state) {
+    std::map<int64_t, uint64_t> local_map;
+    for (int64_t key : keys) {
+      local_map[key] = static_cast<uint64_t>(key);
+    }
+    benchmark::DoNotOptimize(local_map.size());
+  }
+  state.SetItemsProcessed(state.iterations() * static_cast<int64_t>(keys.size()));
+}
+BENCHMARK_REGISTER_F(TreeInsertFixture, StdMapRandomOrder)
+    ->Arg(1024)
+    ->Arg(8192)
+    ->Arg(65536)
+    ->Unit(benchmark::kMicrosecond);
+
+BENCHMARK_DEFINE_F(TreeInsertFixture, StdMapSequentialOrder)(benchmark::State& state) {
+  for (auto _ : state) {
+    std::map<int64_t, uint64_t> local_map;
+    for (size_t i = 0; i < keys.size(); ++i) {
+      local_map[static_cast<int64_t>(i)] = i;
+    }
+    benchmark::DoNotOptimize(local_map.size());
+  }
+  state.SetItemsProcessed(state.iterations() * static_cast<int64_t>(keys.size()));
+}
+BENCHMARK_REGISTER_F(TreeInsertFixture, StdMapSequentialOrder)
+    ->Arg(1024)
+    ->Arg(8192)
+    ->Arg(65536)
+    ->Unit(benchmark::kMicrosecond);
+
 // ---------------------------------------------------------------------------
 // Поиск: comparison hit (ключ есть) / miss (ключа нет) + эталон std::map.
 // DoNotOptimize запрещает компилятору выбросить вызов search().
@@ -159,6 +192,24 @@ BENCHMARK_DEFINE_F(TreeReadFixture, RangeSearch128)(benchmark::State& state) {
   state.SetItemsProcessed(state.iterations() * 128);
 }
 BENCHMARK_REGISTER_F(TreeReadFixture, RangeSearch128)
+    ->Arg(1024)
+    ->Arg(8192)
+    ->Arg(65536)
+    ->Unit(benchmark::kMicrosecond);
+
+// Эталон std::map на range: обход 128 последовательных ключей из lower_bound(100).
+BENCHMARK_DEFINE_F(TreeReadFixture, StdMapRangeSearch128)(benchmark::State& state) {
+  uint64_t checksum = 0;
+  for (auto _ : state) {
+    checksum = 0;
+    for (auto it = std_map->lower_bound(100); it != std_map->end() && it->first <= 227; ++it) {
+      checksum += it->second;
+    }
+    benchmark::DoNotOptimize(checksum);
+  }
+  state.SetItemsProcessed(state.iterations() * 128);
+}
+BENCHMARK_REGISTER_F(TreeReadFixture, StdMapRangeSearch128)
     ->Arg(1024)
     ->Arg(8192)
     ->Arg(65536)

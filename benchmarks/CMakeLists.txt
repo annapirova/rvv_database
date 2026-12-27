@@ -1,1 +1,2 @@
-create_executable_benchmark_project(bplus_benchmarks)
+create_executable_benchmark_project(bplus_benchmarks bplus_benchmarks.cpp)
+create_executable_benchmark_project(table_benchmarks table_benchmarks.cpp)

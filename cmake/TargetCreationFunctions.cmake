@@ -107,7 +107,11 @@ endfunction()
 
 
 function(create_executable_benchmark_project TARGET)
-    file(GLOB_RECURSE SOURCES "*.c*" "*.h*")
+    if(ARGN)
+        set(SOURCES ${ARGN})
+    else()
+        file(GLOB_RECURSE SOURCES "*.c*" "*.h*")
+    endif()
     
     add_executable(${TARGET} ${SOURCES})
 
