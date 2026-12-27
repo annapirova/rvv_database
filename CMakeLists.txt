@@ -91,6 +91,7 @@ if (WITH_SQLPARSER)
         COMMAND ${CMAKE_COMMAND} -E copy 
             "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/sql-parser/libsqlparser.a" 
             "${CMAKE_BINARY_DIR}/thirdparty/lib/libsqlparser.a"
+        BYPRODUCTS "${CMAKE_BINARY_DIR}/thirdparty/lib/libsqlparser.a"
         COMMENT "Building sql-parser via its own Makefile..."
         VERBATIM
     )
@@ -113,4 +114,22 @@ add_subdirectory(apps)
 
 if (WITH_TESTS)
 	add_subdirectory(tests)
+endif()
+
+if (WITH_BENCHMARK)
+	add_subdirectory(benchmarks)
+endif()
+
+# Опциональная цель генерации HTML-документации из Doxygen-комментариев и docs/*.md.
+# Не влияет на обычную сборку/тесты, если Doxygen не установлен.
+find_package(Doxygen QUIET)
+if (DOXYGEN_FOUND)
+    set(DOXYGEN_OUTPUT_DIR "${CMAKE_BINARY_DIR}/docs")
+    configure_file("${CMAKE_SOURCE_DIR}/docs/Doxyfile.in" "${CMAKE_BINARY_DIR}/Doxyfile" @ONLY)
+    add_custom_target(docs
+        COMMAND "${DOXYGEN_EXECUTABLE}" "${CMAKE_BINARY_DIR}/Doxyfile"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Generating API documentation with Doxygen -> ${DOXYGEN_OUTPUT_DIR}/html"
+        VERBATIM
+    )
 endif()

@@ -1,0 +1,31 @@
+# Автоматически конфигурируется CMake (docs/Doxyfile.in -> ${CMAKE_BINARY_DIR}/Doxyfile).
+# Для автономного запуска без CMake используйте docs/Doxyfile ("doxygen docs/Doxyfile" из корня).
+PROJECT_NAME           = "InMemoryDB"
+PROJECT_BRIEF          = "In-memory columnar database: B+ tree, pool allocator, chunked storage"
+OUTPUT_DIRECTORY       = "@CMAKE_BINARY_DIR@/docs"
+CREATE_SUBDIRS         = NO
+GENERATE_HTML          = YES
+HTML_OUTPUT            = html
+GENERATE_LATEX         = NO
+GENERATE_MAN           = NO
+GENERATE_RTF           = NO
+USE_MDFILE_AS_MAINPAGE = "@CMAKE_SOURCE_DIR@/docs/README.md"
+INPUT                  = "@CMAKE_SOURCE_DIR@/docs" "@CMAKE_SOURCE_DIR@/itlab_db"
+FILE_PATTERNS          = *.h *.hpp *.cpp *.md
+RECURSIVE              = YES
+EXCLUDE_PATTERNS       = */thirdparty/* */build/*
+EXCLUDE                = "@CMAKE_SOURCE_DIR@/docs/DS and algorithms.md"
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = YES
+EXTRACT_STATIC         = YES
+JAVADOC_AUTOBRIEF      = YES
+QT_AUTOBRIEF           = YES
+OPTIMIZE_OUTPUT_FOR_C  = NO
+MARKDOWN_SUPPORT       = YES
+AUTOLINK_SUPPORT       = YES
+SOURCE_BROWSER         = YES
+INLINE_SOURCES         = NO
+HAVE_DOT               = NO
+QUIET                  = YES
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = NO
