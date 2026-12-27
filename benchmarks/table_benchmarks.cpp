@@ -1,4 +1,4 @@
-// Бенчмарки подсистемы хранения Table (AliveMask, Column, Chunk, ColumnIndex,
+// Бенчмарки подсистемы хранения Table (AliveMask, Column, Chunk, MapColumnIndex,
 // TypedColumnPools, zone maps) и универсального PoolAllocator.
 // Запуск: table_benchmarks.exe [--benchmark_filter=...] [--benchmark_min_time=...]
 #include "AliveMask.h"
@@ -175,7 +175,7 @@ BENCHMARK_REGISTER_F(StorageFixture, TableFilterRangeWithZoneMaps)
     ->Args({16384, 0})
     ->Unit(benchmark::kMicrosecond);
 
-// Полное построение вторичного индекса по живым строкам (AliveMask -> ColumnIndex)
+// Полное построение вторичного индекса по живым строкам (AliveMask -> MapColumnIndex)
 BENCHMARK_DEFINE_F(StorageFixture, TableRebuildColumnIndex)(benchmark::State& state) {
   const size_t count = static_cast<size_t>(state.range(0));
   auto table = MakePopulatedTable(count);

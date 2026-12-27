@@ -8,11 +8,14 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "AliveMask.h"
 #include "Column.h"
 #include "DataTypeTraits.h"
+#include "TextHeap.h"
 
 // Min/max метаданные одной колонки в пределах чанка (zone map).
 // Границы лежат в фиксированном буфере на стеке (без heap-аллокаций на колонку);
@@ -37,20 +40,24 @@ public:
     template <typename ValueType>
     void observe(const ValueType& value) {
         check_type<ValueType>();
-        const auto* value_bytes = reinterpret_cast<const std::byte*>(&value);
-        if (!has_values_) {
-            std::memcpy(min_bytes_.data(), value_bytes, sizeof(ValueType));
-            std::memcpy(max_bytes_.data(), value_bytes, sizeof(ValueType));
-            has_values_ = true;
-            return;
-        }
-        const auto* current_min = reinterpret_cast<const ValueType*>(min_bytes_.data());
-        const auto* current_max = reinterpret_cast<const ValueType*>(max_bytes_.data());
-        if (value < *current_min) {
-            std::memcpy(min_bytes_.data(), value_bytes, sizeof(ValueType));
-        }
-        if (*current_max < value) {
-            std::memcpy(max_bytes_.data(), value_bytes, sizeof(ValueType));
+        if constexpr (std::is_same_v<ValueType, TextRef>) {
+            return;  // TEXT: переменная длина, компактная zone map не строится
+        } else {
+            const auto* value_bytes = reinterpret_cast<const std::byte*>(&value);
+            if (!has_values_) {
+                std::memcpy(min_bytes_.data(), value_bytes, sizeof(ValueType));
+                std::memcpy(max_bytes_.data(), value_bytes, sizeof(ValueType));
+                has_values_ = true;
+                return;
+            }
+            const auto* current_min = reinterpret_cast<const ValueType*>(min_bytes_.data());
+            const auto* current_max = reinterpret_cast<const ValueType*>(max_bytes_.data());
+            if (value < *current_min) {
+                std::memcpy(min_bytes_.data(), value_bytes, sizeof(ValueType));
+            }
+            if (*current_max < value) {
+                std::memcpy(max_bytes_.data(), value_bytes, sizeof(ValueType));
+            }
         }
     }
 
@@ -71,10 +78,16 @@ public:
     template <typename ValueType>
     bool may_overlap(const ValueType& lower_bound, const ValueType& upper_bound) const {
         check_type<ValueType>();
-        if (!has_values_) return false;
-        const ValueType& actual_min = min_value<ValueType>();
-        const ValueType& actual_max = max_value<ValueType>();
-        return !(upper_bound < actual_min || actual_max < lower_bound);
+        if constexpr (std::is_same_v<ValueType, TextRef>) {
+            (void)lower_bound;
+            (void)upper_bound;
+            return true;  // для TEXT отсечение не выполняется, сканируем живые строки
+        } else {
+            if (!has_values_) return false;
+            const ValueType& actual_min = min_value<ValueType>();
+            const ValueType& actual_max = max_value<ValueType>();
+            return !(upper_bound < actual_min || actual_max < lower_bound);
+        }
     }
 
 private:
@@ -98,6 +111,7 @@ class Chunk {
     std::vector<Column> columns;
     AliveMask<Column::MAX_ROWS> alive_rows_;
     std::vector<ColumnZoneMap> zone_maps_;
+    std::vector<TextHeap> text_heaps_;  // параллельно columns; используется только для DataType::TEXT
 
     void check_column_index(size_t column_index) const {
         if (column_index >= columns.size()) throw std::out_of_range("Column index out of bounds");
@@ -112,6 +126,9 @@ class Chunk {
         }
     }
 
+    // text_heaps_ параллелен columns: для не-TEXT колонок куча остаётся пустой
+    void sync_text_heaps() { text_heaps_.resize(columns.size()); }
+
 public:
     Chunk() = default;
     Chunk(const Chunk&) = delete;
@@ -119,7 +136,8 @@ public:
     Chunk(Chunk&& other) noexcept
         : columns(std::move(other.columns)),
           alive_rows_(std::move(other.alive_rows_)),
-          zone_maps_(std::move(other.zone_maps_)) {
+          zone_maps_(std::move(other.zone_maps_)),
+          text_heaps_(std::move(other.text_heaps_)) {
         other.alive_rows_.clear_all();
     }
     Chunk& operator=(Chunk&& other) noexcept {
@@ -127,6 +145,7 @@ public:
             columns = std::move(other.columns);
             alive_rows_ = std::move(other.alive_rows_);
             zone_maps_ = std::move(other.zone_maps_);
+            text_heaps_ = std::move(other.text_heaps_);
             other.alive_rows_.clear_all();
         }
         return *this;
@@ -136,6 +155,7 @@ public:
         for (DataType column_type : schema_types) {
             columns.emplace_back(column_type);
         }
+        sync_text_heaps();
         reset_zone_maps();
     }
 
@@ -143,6 +163,7 @@ public:
         for (DataType column_type : schema_types) {
             columns.emplace_back(column_type);
         }
+        sync_text_heaps();
         reset_zone_maps();
     }
 
@@ -216,8 +237,17 @@ public:
         return was_alive;
     }
 
-    void set_cell_from_string(size_t physical_row, size_t column_index, const std::string& cell_text);
+    // rebuild_zone=true — пересчитать zone map сразу; false — отложить до установки alive-бита
+    // (используется при переиспользовании слота удалённой строки в append_row/append_default_row)
+    void set_cell_from_string(size_t physical_row, size_t column_index, const std::string& cell_text,
+                              bool rebuild_zone = true);
     std::string get_cell_as_string(size_t physical_row, size_t column_index) const;
+    // Прямой доступ к тексту TEXT-колонки без копирования (для фильтрации/индексов)
+    std::string_view get_text_view(size_t physical_row, size_t column_index) const;
+    const TextHeap& text_heap(size_t column_index) const {
+        check_column_index(column_index);
+        return text_heaps_[column_index];
+    }
 
     // min/max по живым строкам конкретной колонки (zone map, O(1))
     template <typename ValueType>
@@ -259,11 +289,13 @@ public:
         columns.emplace_back(column_type);
         zone_maps_.emplace_back();
         zone_maps_.back().reset(column_type);
+        text_heaps_.emplace_back();
     }
     void remove_column(size_t column_index) {
         check_column_index(column_index);
         columns.erase(columns.begin() + column_index);
         zone_maps_.erase(zone_maps_.begin() + column_index);
+        text_heaps_.erase(text_heaps_.begin() + column_index);
     }
     size_t get_column_count() const noexcept { return columns.size(); }
 
@@ -284,6 +316,9 @@ private:
 
     std::optional<std::string> boundary_as_string(size_t column_index, bool want_max) const {
         check_column_index(column_index);
+        if (columns[column_index].type() == DataType::TEXT) {
+            return std::nullopt;  // TEXT: zone map по строкам не строится
+        }
         std::optional<std::string> result;
         visit_data_type(columns[column_index].type(), [&](auto value_tag) {
             using ValueType = typename decltype(value_tag)::type;

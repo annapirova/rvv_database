@@ -8,9 +8,11 @@
 
 #include "DataTypeTraits.h"
 
-// Полиморфный интерфейс вторичного индекса, привязанного к колонке Table.
-// Нужен только на границе «таблица ↔ индекс» (один вызов на изменение строки),
-// тогда как внутри ColumnIndex<T> все операции шаблонные и без виртуальных вызовов.
+// Универсальный интерфейс вторичного индекса колонки Table + эталонная реализация
+// на std::map. TableIndexBase — это шов для ЛЮБОЙ поисковой структуры (map, B+ дерево,
+// хэш-таблица, ART); MapColumnIndex<T> — лишь одна конкретная реализация.
+// Реализация на FastBPlusTree лежит в FastBPlusTreeIndexAdapter.h.
+// Полиморфизм платится один раз на изменение/запрос строки, а не на сравнение ключей.
 // Методы on_* поддерживают инкрементальное обслуживание при плотной логической
 // нумерации живых строк (которую задаёт std::byte-маска AliveMask).
 class TableIndexBase {
@@ -36,7 +38,7 @@ public:
 // Индекс можно строить целиком через Table::build_column_index<T>() или привязать
 // к таблице через Table::attach_column_index<T>() для инкрементального обновления.
 template <typename T, typename Compare = std::less<T>>
-class ColumnIndex {
+class MapColumnIndex {
 public:
     using RowId = size_t;
     using Entry = std::pair<T, std::vector<RowId>>;
@@ -52,7 +54,7 @@ public:
     // Последовательное добавление при полной перестройке по живым строкам 0, 1, 2, ...
     void append(const T& value, RowId expected_row) {
         if (expected_row != row_values_.size()) {
-            throw std::logic_error("ColumnIndex::append expects the next dense logical row");
+            throw std::logic_error("MapColumnIndex::append expects the next dense logical row");
         }
         insert(value, expected_row);
         row_values_.push_back(value);
@@ -60,7 +62,7 @@ public:
 
     // Вставка живой строки в позицию logical_row: все последующие логические номера сдвигаются на +1
     void insert_at(RowId logical_row, const T& value) {
-        if (logical_row > row_values_.size()) throw std::out_of_range("ColumnIndex::insert_at out of range");
+        if (logical_row > row_values_.size()) throw std::out_of_range("MapColumnIndex::insert_at out of range");
         shift_rows_from(logical_row, 1);
         insert(value, logical_row);
         row_values_.insert(row_values_.begin() + static_cast<std::ptrdiff_t>(logical_row), value);
@@ -197,9 +199,9 @@ public:
         index_.update_at(logical_row, parse_cell<ValueType>(new_cell_text));
     }
 
-    const ColumnIndex<ValueType>& typed_index() const noexcept { return index_; }
+    const MapColumnIndex<ValueType>& typed_index() const noexcept { return index_; }
 
 private:
     size_t column_index_;
-    ColumnIndex<ValueType> index_;
+    MapColumnIndex<ValueType> index_;
 };

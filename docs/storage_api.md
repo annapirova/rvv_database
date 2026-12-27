@@ -10,8 +10,8 @@ API дерева и пулов — в [tree_api.md](tree_api.md).
 
 | Сущность | Назначение |
 | --- | --- |
-| `enum class DataType : uint8_t` | `UNKNOWN, INT32, INT64, FLOAT32, FIXED_STRING32, FIXED_STRING64, FIXED_STRING128` |
-| `DataTypeOf<T>::value` | compile-time `T -> DataType` (6 специализаций) |
+| `enum class DataType : uint8_t` | `UNKNOWN, INT32, INT64, FLOAT32, FIXED_STRING32, FIXED_STRING64, FIXED_STRING128, TEXT` |
+| `DataTypeOf<T>::value` | compile-time `T -> DataType` (7 специализаций, включая `TextRef -> TEXT`) |
 | `TypeAt<DataType>::type`, `ValueTypeAt<DataType>` | compile-time `DataType -> T` (обратное отображение; для `UNKNOWN` специализации нет) |
 | `SupportedValueTypes` | `std::tuple` всех поддерживаемых типов — единственный источник истины |
 | `kColumnCapacity = 64`, `kColumnAlignment = 64` | число физических строк в блоке колонки и выравнивание блока |
@@ -23,13 +23,13 @@ API дерева и пулов — в [tree_api.md](tree_api.md).
 | --- | --- |
 | `data_type_size(DataType) noexcept` | Размер значения в байтах по таблице `kDataTypeSizes`; `0` для `UNKNOWN`. O(1). Используется `Column::element_size`, `ColumnZoneMap::reset`. |
 | `data_type_name(DataType) noexcept` | Имя типа (`"INT32"`, …) или `"UNKNOWN"`. O(1). `Table::type_to_string`, сообщения об ошибках. |
-| `parse_data_type(const std::string&)` | Имя типа → `DataType`; обрезает пробелы; при неизвестном имени бросает `runtime_error`. O(число типов = 6), только при чтении заголовка файла. |
+| `parse_data_type(const std::string&)` | Имя типа → `DataType`; обрезает пробелы; при неизвестном имени бросает `runtime_error`. O(число типов = 7), только при чтении заголовка файла. |
 | `make_type_size_table(std::integral_constant<DataType, ColumnTypes>...)` | `constexpr` построение `kDataTypeSizes` без дублирования размеров. Compile-time. |
 | `make_visit_handlers<Visitor>(std::index_sequence<...>)` | `constexpr` построение `std::array` указателей на `invoke_typed_visitor<V, Visitor>` по `SupportedValueTypes`, с `nullptr` для `UNKNOWN`. Compile-time. |
 | `invoke_typed_visitor<ValueType>(Visitor&)` | Вызывает `visitor.template operator()<ValueType>()` или `visitor(TypeTag<ValueType>{})` в зависимости от того, что поддерживает visitor. Compile-time `if constexpr`. |
 | `visit_data_type(DataType, Visitor&&)` | **Единственная точка runtime-диспетчеризации**: `kHandlers[static_cast<size_t>(column_type)](visitor)` — O(1). При `UNKNOWN`/невалидном значении бросает `std::invalid_argument`. Используется в `Chunk.cpp`, `Table.cpp`, `TypedColumnPools`. |
-| `parse_cell<T>(const std::string&)` | `T` из текстовой ячейки: `FixedString` — `c_str()` с обрезкой; числа — `istringstream` с проверкой полного потребления токена. Бросает `invalid_argument`. `Chunk::set_cell_from_string`, `TypedColumnIndexAdapter`, `Table::filter_range`. |
-| `format_cell<T>(const T&)` | Текстовое представление через `ostringstream`. `Chunk::get_cell_as_string`, `Table::min_as_string/max_as_string`. |
+| `parse_cell<T>(const std::string&)` | `T` из текстовой ячейки: `FixedString` — `c_str()` с обрезкой; числа — `istringstream` с проверкой полного потребления токена. Специализация `parse_cell<std::string>` возвращает ячейку целиком (индексы по TEXT). `parse_cell<TextRef>` бросает `logic_error`: дескриптор создаётся только `TextHeap::put`. `Chunk::set_cell_from_string`, `TypedColumnIndexAdapter`, `Table::filter_range`. |
+| `format_cell<T>(const T&)` | Текстовое представление через `ostringstream`; `format_cell<TextRef>` бросает `logic_error` (используйте `TextHeap::get`). `Chunk::get_cell_as_string`, `Table::min_as_string/max_as_string`. |
 
 ---
 
@@ -37,6 +37,25 @@ API дерева и пулов — в [tree_api.md](tree_api.md).
 
 Плотная нуль-терминированная строка `char data[N]` (`FixedString32/64/128`), trivially copyable,
 без heap. `assign` обрезает по `N - 1` и заполняет хвост нулями.
+
+## 2a. `TextRef` и `TextHeap<N>` (`TextHeap.h`) — колонка `DataType::TEXT`
+
+| Сущность | Назначение |
+| --- | --- |
+| `struct TextRef` | 8 байт: `uint32_t offset` (сдвиг в `TextHeap` до 4-байтного префикса длины) + `uint32_t length`; trivially copyable, хранится в `Column` как обычное значение `DataType::TEXT`. `operator<` сравнивает дескрипторы (нужно только для компиляции шаблонов). |
+| `TextHeap::put(std::string_view)` | Добавляет `[uint32_t длина][байты]` в конец кучи и возвращает `TextRef`. Допускаются любые байты, включая `\0`, `;`, `\n`. Лимит — 4 GiB на чанк. |
+| `TextHeap::get(const TextRef&) const` | Возвращает `std::string_view` без копирования; проверяет границы и совпадение длины. `{0, 0}` — универсальный «пустой/по умолчанию» дескриптор: всегда возвращает пустой view, независимо от содержимого кучи. |
+| `TextHeap::compact(alive_refs) const` | Строит план уплотнения: копирует только живые тексты (дедупликация по сдвигу). Живые `{0, 0}` пропускаются как пустой default — в `offset_map` не попадают. Возвращает `{bytes, offset_map}` — новый буфер и пары `старый сдвиг → новый сдвиг`, отсортированные по старому сдвигу. |
+| `TextHeap::assign_bytes(std::string)` | Заменяет содержимое кучи результатом `compact()`. |
+
+Владение: `TextHeap` живёт в `Chunk` (`std::vector<TextHeap> text_heaps_` параллелен
+`columns`), **не** в `Table`. В `Column` лежат только `TextRef`, поэтому `Column`,
+`TypedColumnPools` и `visit_data_type` не требуют изменений. `Chunk` при `compact()`
+пересчитывает `offset` в живых `TextRef` по `offset_map` (binary search) до
+`Column::compact_keep`; при `set_cell` старый текст остаётся в куче до `compact()`.
+Zone map для TEXT не ведётся (`min_as_string`/`max_as_string` → `nullopt`), `filter_range`
+сравнивает тексты через `Chunk::get_text_view` лексикографически. Для индекса по TEXT
+используйте `Table::attach_column_index<std::string>(column_index)`.
 
 | Метод | Назначение |
 | --- | --- |
@@ -147,11 +166,12 @@ API дерева и пулов — в [tree_api.md](tree_api.md).
 | `append_row(const std::vector<std::string>& cell_texts)` | Находит первый свободный слот (`find_first_unset`); если слот новый — парсит и `append` в каждую колонку + `zone.observe`, если «дыра» — `set_cell_from_string`. Возвращает физический номер. `Table::append_row`. |
 | `append_default_row()` | То же, но значения по умолчанию `ValueType{}`. `LogicalColumnView::append`. |
 | `erase_row(physical_row)` | Логическое удаление: сбрасывает бит и пересчитывает zone maps. `Table::erase_row`. |
-| `set_cell_from_string(physical_row, col, cell_text)` | `visit_data_type` → `parse_cell` → `Column::set` → `rebuild_zone_map(col)` (только одна колонка). `Table::set_cell`, `load_column_values`. |
-| `get_cell_as_string(physical_row, col) const` | `visit_data_type` → `format_cell(Column::get)`. `Table::get_cell`, `save_to_file`. |
+| `set_cell_from_string(physical_row, col, cell_text, rebuild_zone = true)` | `visit_data_type` → `parse_cell` → установка alive-бита → `Column::set` → при `rebuild_zone` пересчёт только этой колонки (`rebuild_zone_map`). Пересчёт после alive-бита гарантирует корректные min/max при переиспользовании удалённого слота. `Chunk::append_row`, `Table::set_cell`, `load_column_values`. |
+| `get_cell_as_string(physical_row, col) const` | `visit_data_type` → `format_cell(Column::get)`; для TEXT — `text_heaps_[col].get(TextRef)`. `Table::get_cell`, `save_to_file`. |
+| `get_text_view(physical_row, col) const`, `text_heap(col) const` | Прямой доступ к TEXT-без копирования / к куче колонки; для не-TEXT бросает `invalid_argument`. |
 | `min<ValueType>(col = 0)`, `max<ValueType>(col = 0)` | O(1) из zone map конкретной колонки; `std::nullopt` при несовпадении типа или пустой чанк. `Table::min/max`. |
 | `min_as_string(col)`, `max_as_string(col)` | Строковые границы через `visit_data_type`. |
-| `may_contain(col, lower_text, upper_text)` | Проверка пересечения zone map с диапазоном. |
+| `may_contain(col, lower_text, upper_text)` | Проверка пересечения zone map с диапазоном; для TEXT всегда `true` (отсечение не выполняется). |
 | `rebuild_zone_map(col)`, `rebuild_zone_maps()` | Пересчёт границ по живым строкам одной/всех колонок. |
 | `compact()` | Уплотняет все колонки (`compact_keep(alive_positions())`), `alive_rows_.set_range(...)`, пересчёт zone maps. `Table::compact`. |
 | `zone_maps()`, `zone_map(col)`, `get_column/col`, `get_columns()`, `add_column`, `remove_column`, `get_column_count()` | Доступ и изменение схемы чанка. `Table`, `LogicalColumnView`. |
@@ -175,13 +195,19 @@ API дерева и пулов — в [tree_api.md](tree_api.md).
 
 ---
 
-## 9. `ColumnIndex<T>`, `TableIndexBase`, `TypedColumnIndexAdapter<T>` (`ColumnIndex.h`)
+## 9. Индексы колонки: `TableIndexBase`, `MapColumnIndex<T>`, адаптеры
 
-`ColumnIndex<T>` — вторичный индекс: `std::map<T, std::vector<RowId>> entries_` плюс
-`std::vector<T> row_values_` (значение для каждого плотного логического номера строки).
-`RowId` = глобальный логический номер живой строки таблицы.
+`TableIndexBase` (`ColumnIndex.h`) — **универсальный полиморфный интерфейс любой поисковой
+структуры** на границе «таблица ↔ индекс»: `column_index()`, `size()`, `clear()`,
+`find_rows(text)`, `range_rows(low, high)`, `on_row_inserted(logical_row, cell_text)`,
+`on_row_erased(logical_row)`, `on_row_updated(logical_row, new_cell_text)`.
+Все реализации хранят плотные логические номера живых строк (`RowId`) и синхронизируются
+с `AliveMask` через `on_*`; `compact()` их не затрагивает.
 
-| Метод `ColumnIndex<T>` | Назначение |
+`MapColumnIndex<T>` (`ColumnIndex.h`) — эталонная реализация на `std::map<T, std::vector<RowId>>`
+`entries_` плюс `std::vector<T> row_values_` (значение для каждого плотного логического номера).
+
+| Метод `MapColumnIndex<T>` | Назначение |
 | --- | --- |
 | `insert(value, row)` | Добавить `row` в отсортированный список для `value` (`lower_bound`), `total_++`. Низкоуровневый, без сдвига номеров. |
 | `append(value, expected_row)` | Последовательное построение по плотным строкам `0, 1, ...`; проверяет `expected_row == row_values_.size()`. `Table::rebuild_column_index`. |
@@ -191,15 +217,22 @@ API дерева и пулов — в [tree_api.md](tree_api.md).
 | `find(value)`, `range(lower, upper)`, `contains`, `count(value)` | Точный поиск, диапазон `[lower, upper]`, проверка наличия, число строк для значения. |
 | `distinct_values()`, `size()`, `empty()`, `dense_rows()`, `value_at(row)`, `entries()`, `clear()` | Диагностика и доступ к отображению. |
 
-`TableIndexBase` — полиморфный интерфейс границы «таблица ↔ индекс»:
-`column_index()`, `size()`, `clear()`, `find_rows(text)`, `range_rows(low, high)`,
-`on_row_inserted(logical_row, cell_text)`, `on_row_erased(logical_row)`,
-`on_row_updated(logical_row, new_cell_text)`.
-
 `TypedColumnIndexAdapter<ValueType>` реализует `TableIndexBase`, парся ячейку один раз
 через `parse_cell<ValueType>` (без `switch`) и вызывая соответствующий метод
-`ColumnIndex<ValueType>`. Доступ к типизированному индексу — `typed_index()`.
+`MapColumnIndex<ValueType>`. Доступ к типизированному индексу — `typed_index()`.
 Один виртуальный вызов приходится на изменение/запрос строки, а не на сравнение ключей.
+
+`FastBPlusTreeIndexAdapter.h` — **рабочие индексы на `FastBPlusTree`** (не заглушки):
+
+| Класс | Ключ дерева | Особенности |
+| --- | --- | --- |
+| `FastBPlusTreeIndexAdapter<ValueType>` | `FastBPlusTreeKey{ValueType value, uint64_t row}` | точный порядок для `INT32`/`INT64`/`FLOAT32`/`FixedString32/64/128`; `find_rows(v)` = `range_search[(v,0),(v,MAX)]` |
+| `FastBPlusTreeTextIndexAdapter` | `TextHashKey{uint64_t fnv1a_hash, uint64_t row}` | для `DataType::TEXT`: точная сверка полного текста с `row_values_` (коллизии отсекаются); `range_rows` делает полный проход с сортировкой, т.к. дерево упорядочено по хэшу |
+| `make_fast_bplustree_index(DataType, col)` | — | фабрика по runtime-типу колонки, используется при `attach` и `load_from_file` |
+
+Ограничения: ключ дерева обязан быть trivially copyable; при вставке/удалении в середину
+плотные row-id сдвигаются, поэтому адаптер переставляет затронутые ключи (`O(N log N)`);
+`FastBPlusTree::erase` не ребалансирует узлы.
 
 ---
 
@@ -223,12 +256,15 @@ API дерева и пулов — в [tree_api.md](tree_api.md).
 | `locate_logical_row(logical_row) const` | `(chunk_id, physical_row)` по плотному логическому номеру живой строки. |
 | `append_row(cell_texts)` | Вставка в первый чанк со свободным слотом или создание нового чанка; инкрементальное обновление всех привязанных индексов. Возвращает логический номер. |
 | `erase_row(logical_row)`, `set_cell(logical_row, col, cell_text)`, `get_cell(logical_row, col)` | Операции над живой строкой с обновлением привязанных индексов. |
+| `get_text_view(logical_row, col) const` | `string_view` TEXT-ячейки без копирования (только для `DataType::TEXT`). |
 | `compact()` | Физическое уплотнение чанков; логические номера и индексы остаются валидными. |
 | `min<ValueType>(col)`, `max<ValueType>(col)` | Агрегация `Chunk::min/max` через zone maps; `std::nullopt` при несовпадении типа/пустой таблице. |
 | `min_as_string(col)`, `max_as_string(col)` | Строковые границы через `visit_data_type`. |
 | `filter_range(col, lower_text, upper_text)` | Логические номера живых строк со значением в `[lower, upper]`; чанки вне zone map не сканируются. |
-| `build_column_index<T>(col)`, `rebuild_column_index(index, col)` | Полное построение автономного `ColumnIndex<T>` по живым строкам. |
-| `attach_column_index<T>(col)` → `size_t` | Привязка индекса; возвращает слот для `find_by_index`/`range_by_index`. |
+| `build_column_index<T>(col)`, `rebuild_column_index(index, col)` | Полное построение автономного `MapColumnIndex<T>` по живым строкам. |
+| `attach_index<IndexType>(col)` / `attach_index(col, index, factory)` → `size_t` | Универсальная привязка **любой** `TableIndexBase`; factory воссоздаёт индекс после `load_from_file`. |
+| `attach_fast_bplustree_index(col)` → `size_t` | Привязка рабочего индекса на `FastBPlusTree` для любого типа колонки, включая TEXT. |
+| `attach_column_index<T>(col)` → `size_t` | Привязка эталонного индекса на `std::map` (`TypedColumnIndexAdapter<T>`); возвращает слот для `find_by_index`/`range_by_index`. |
 | `attached_index_count()`, `attached_index_column(slot)`, `attached_index_size(slot)`, `detach_column_index(slot)`, `rebuild_attached_index(slot)`, `rebuild_attached_indexes()` | Управление привязанными индексами. |
 | `find_by_index(slot, cell_text)`, `range_by_index(slot, low, high)` | Запросы к привязанному индексу (через `TableIndexBase`). |
 | `at<ValueType>(column_id)` | Создаёт `LogicalColumnView` для плотного прохода по живым строкам колонки. |

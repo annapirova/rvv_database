@@ -1,4 +1,5 @@
 #include "../include/Table.h"
+#include "../include/FastBPlusTreeIndexAdapter.h"
 
 #include <algorithm>
 #include <cctype>
@@ -440,6 +441,12 @@ std::string Table::get_cell(size_t logical_row, size_t column_index) const {
     return chunks_[chunk_id].get_cell_as_string(physical_row, column_index);
 }
 
+std::string_view Table::get_text_view(size_t logical_row, size_t column_index) const {
+    check_column_index(column_index);
+    const auto [chunk_id, physical_row] = locate_logical_row(logical_row);
+    return chunks_[chunk_id].get_text_view(physical_row, column_index);
+}
+
 void Table::compact() {
     for (Chunk& chunk : chunks_) {
         chunk.compact();
@@ -475,6 +482,23 @@ std::vector<size_t> Table::filter_range(size_t column_index, const std::string& 
     std::vector<size_t> matching_rows;
     visit_data_type(column_types_[column_index], [&](auto type_tag) {
         using ValueType = typename decltype(type_tag)::type;
+        if constexpr (std::is_same_v<ValueType, TextRef>) {
+            const std::string_view lower = lower_text;
+            const std::string_view upper = upper_text;
+            if (upper < lower) return;  // пустой диапазон
+            // TEXT: zone map по строкам не строится, сканируем живые строки чанков
+            size_t logical_row = 0;
+            for (const Chunk& chunk : chunks_) {
+                for (const size_t physical_row : chunk.alive_positions()) {
+                    const std::string_view value = chunk.get_text_view(physical_row, column_index);
+                    if (!(value < lower) && !(upper < value)) {
+                        matching_rows.push_back(logical_row);
+                    }
+                    ++logical_row;
+                }
+            }
+            return;
+        }
         const ValueType lower = parse_cell<ValueType>(lower_text);
         const ValueType upper = parse_cell<ValueType>(upper_text);
         if (upper < lower) return;  // пустой диапазон
@@ -498,6 +522,28 @@ std::vector<size_t> Table::filter_range(size_t column_index, const std::string& 
         }
     });
     return matching_rows;
+}
+
+size_t Table::attach_index(size_t column_index,
+                          std::unique_ptr<TableIndexBase> index,
+                          std::function<std::unique_ptr<TableIndexBase>(size_t)> factory) {
+    check_column_index(column_index);
+    if (!index || !factory) {
+        throw std::invalid_argument("attach_index: index and factory must be non-null");
+    }
+    attached_indexes_.push_back({column_index, std::move(index), std::move(factory)});
+    const size_t slot = attached_indexes_.size() - 1;
+    rebuild_attached_index(slot);
+    return slot;
+}
+
+size_t Table::attach_fast_bplustree_index(size_t column_index) {
+    check_column_index(column_index);
+    const DataType column_type = column_types_[column_index];
+    const auto create_index = [column_type](size_t target_column) -> std::unique_ptr<TableIndexBase> {
+        return make_fast_bplustree_index(column_type, target_column);
+    };
+    return attach_index(column_index, create_index(column_index), create_index);
 }
 
 void Table::detach_column_index(size_t index_slot) {

@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "FixedString.h"
+#include "TextHeap.h"
 
 /// @brief Перечисление физических типов значений колонок (единственный реестр типов).
 enum class DataType : uint8_t {
@@ -20,7 +21,8 @@ enum class DataType : uint8_t {
     FLOAT32,
     FIXED_STRING32,
     FIXED_STRING64,
-    FIXED_STRING128
+    FIXED_STRING128,
+    TEXT  // переменная длина: в колонке только TextRef (сдвиг + длина), текст — в TextHeap чанка
 };
 
 // T -> DataType: компиляторная привязка C++-типа к типу колонки.
@@ -32,6 +34,7 @@ template <> struct DataTypeOf<float>          { static constexpr DataType value 
 template <> struct DataTypeOf<FixedString32>  { static constexpr DataType value = DataType::FIXED_STRING32; };
 template <> struct DataTypeOf<FixedString64>  { static constexpr DataType value = DataType::FIXED_STRING64; };
 template <> struct DataTypeOf<FixedString128> { static constexpr DataType value = DataType::FIXED_STRING128; };
+template <> struct DataTypeOf<TextRef>        { static constexpr DataType value = DataType::TEXT; };
 
 // DataType -> T: обратное отображение на этапе компиляции.
 // Для UNKNOWN специализации нет, поэтому попытка получить тип для UNKNOWN не скомпилируется.
@@ -43,6 +46,7 @@ template <> struct TypeAt<DataType::FLOAT32>         { using type = float; };
 template <> struct TypeAt<DataType::FIXED_STRING32>  { using type = FixedString32; };
 template <> struct TypeAt<DataType::FIXED_STRING64>  { using type = FixedString64; };
 template <> struct TypeAt<DataType::FIXED_STRING128> { using type = FixedString128; };
+template <> struct TypeAt<DataType::TEXT>            { using type = TextRef; };
 
 template <DataType ColumnType>
 using ValueTypeAt = typename TypeAt<ColumnType>::type;
@@ -53,7 +57,8 @@ using SupportedValueTypes = std::tuple<ValueTypeAt<DataType::INT32>,
                                        ValueTypeAt<DataType::FLOAT32>,
                                        ValueTypeAt<DataType::FIXED_STRING32>,
                                        ValueTypeAt<DataType::FIXED_STRING64>,
-                                       ValueTypeAt<DataType::FIXED_STRING128>>;
+                                       ValueTypeAt<DataType::FIXED_STRING128>,
+                                       ValueTypeAt<DataType::TEXT>>;
 
 inline constexpr size_t kSupportedValueTypeCount = std::tuple_size_v<SupportedValueTypes>;
 inline constexpr size_t kColumnCapacity = 64;   // число физических строк в одной колонке/чанке
@@ -75,23 +80,25 @@ template <> inline constexpr size_t kValueSize<DataType::FLOAT32>         = size
 template <> inline constexpr size_t kValueSize<DataType::FIXED_STRING32>  = sizeof(ValueTypeAt<DataType::FIXED_STRING32>);
 template <> inline constexpr size_t kValueSize<DataType::FIXED_STRING64>  = sizeof(ValueTypeAt<DataType::FIXED_STRING64>);
 template <> inline constexpr size_t kValueSize<DataType::FIXED_STRING128> = sizeof(ValueTypeAt<DataType::FIXED_STRING128>);
+template <> inline constexpr size_t kValueSize<DataType::TEXT>            = sizeof(ValueTypeAt<DataType::TEXT>);
 
 template <DataType... ColumnTypes>
 constexpr std::array<size_t, sizeof...(ColumnTypes)> make_type_size_table(std::integral_constant<DataType, ColumnTypes>...) {
     return {kValueSize<ColumnTypes>...};
 }
 
-inline constexpr std::array<size_t, 7> kDataTypeSizes = make_type_size_table(
+inline constexpr std::array<size_t, 8> kDataTypeSizes = make_type_size_table(
     std::integral_constant<DataType, DataType::UNKNOWN>{},
     std::integral_constant<DataType, DataType::INT32>{},
     std::integral_constant<DataType, DataType::INT64>{},
     std::integral_constant<DataType, DataType::FLOAT32>{},
     std::integral_constant<DataType, DataType::FIXED_STRING32>{},
     std::integral_constant<DataType, DataType::FIXED_STRING64>{},
-    std::integral_constant<DataType, DataType::FIXED_STRING128>{});
+    std::integral_constant<DataType, DataType::FIXED_STRING128>{},
+    std::integral_constant<DataType, DataType::TEXT>{});
 
 inline constexpr const char* kDataTypeNames[] = {
-    "UNKNOWN", "INT32", "INT64", "FLOAT32", "FIXED_STRING32", "FIXED_STRING64", "FIXED_STRING128"
+    "UNKNOWN", "INT32", "INT64", "FLOAT32", "FIXED_STRING32", "FIXED_STRING64", "FIXED_STRING128", "TEXT"
 };
 
 inline size_t data_type_size(DataType column_type) noexcept {
@@ -182,9 +189,27 @@ inline ValueType parse_cell(const std::string& cell_text) {
     }
 }
 
+// Для строкового ключа (например, привязанного индекса по TEXT-колонке) ячейка —
+// это целиком текст, а не токен до первого пробела.
+template <>
+inline std::string parse_cell<std::string>(const std::string& cell_text) {
+    return cell_text;
+}
+
+// TextRef — только дескриптор в куче чанка, вне Chunk/TextHeap он не имеет смысла.
+template <>
+inline TextRef parse_cell<TextRef>(const std::string&) {
+    throw std::logic_error("parse_cell<TextRef>: TEXT values require TextHeap::put");
+}
+
 template <typename ValueType>
 inline std::string format_cell(const ValueType& value) {
     std::ostringstream output;
     output << value;
     return output.str();
+}
+
+template <>
+inline std::string format_cell<TextRef>(const TextRef&) {
+    throw std::logic_error("format_cell<TextRef>: use TextHeap::get / Chunk::get_cell_as_string");
 }

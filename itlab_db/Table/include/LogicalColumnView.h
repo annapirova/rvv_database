@@ -54,11 +54,12 @@ public:
                     chunk.append_default_row();
                 }
                 column.set<ValueType>(physical_row, value);
-                if (!chunk.is_alive(physical_row)) {
-                    chunk.set_alive(physical_row, true);
-                } else {
-                    chunk.rebuild_zone_maps();
-                }
+                // Поднимаем бит живой строки и пересчитываем zone maps.
+                // На новом слоте бит уже поднят append_default_row() (он не вызывает observe()
+                // для записанных значений), на переиспользуемом — set_alive() поднимает его сам;
+                // в обоих случаях явный rebuild гарантирует свежесть zone map для нового значения.
+                chunk.set_alive(physical_row, true);
+                chunk.rebuild_zone_maps();
                 return logical_rows_before + *chunk.physical_to_logical(physical_row);
             }
             logical_rows_before += chunk.alive_count();

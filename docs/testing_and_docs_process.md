@@ -2,7 +2,7 @@
 
 ## 1. Инвентарь тестов (`tests/`, авто-подхват через `file(GLOB ...)`)
 
-Итого **88 тестов в 20 suite** внутри одного CTest-таргета `db_tests`, все проходят в `msys2-gcc-debug` и `msys2-gcc-release`
+Итого **97 тестов в 22 suite** внутри одного CTest-таргета `db_tests`, все проходят в `msys2-gcc-debug` и `msys2-gcc-release`
 (`ctest --preset ... --output-on-failure`; `db_tests.exe --gtest_brief=1`).
 
 | Файл | Suite / число тестов | Что проверяет |
@@ -17,6 +17,8 @@
 | `test_table.cpp` | `TableTest` (6) | legacy `LoadFromFile`, проверка данных, несколько чанков, `get_column_index`, отсутствие файла, `parse_type` |
 | `test_table_mask_and_io.cpp` | `ChunkAliveMaskTest`, `TableIndexTest`, `LogicalColumnViewTest`, `TableIOTest` (8) | логическое удаление + переиспользование слотов + compact, индекс по маске, `LogicalColumnView`, round-trip I/O с CSV-экранированием, compact→save→load, add/remove колонок, legacy-ошибки |
 | `test_storage_improvements.cpp` | `DataTypeTraitsTest`, `PoolAllocatorTest`, `TablePoolTest`, `ChunkZoneMapTest`×2, `TableMinMaxAndFilterTest`, `AttachedIndexTest`×2, `CanonicalFormatTest` (13) | `DataTypeOf`/`TypeAt`/`visit_data_type`, universal pool, владение пулом при move, независимые min/max колонок одного типа, zone maps + `filter_range`, инкрементальные индексы vs полный rebuild, индексы после save/load, колоночный формат + пустые/`;`-ячейки |
+| `test_text_column.cpp` | `TextColumnTest` (7) | `DataType::TEXT`: регистрация типа и пул, большие тексты со специальными символами при update/erase/compact, регрессии багов #1–#3 (`{0,0}` как пустой ref, compact не трогает живые default-ref, свежесть zone maps после переиспользования слота), `filter_range` + привязанный строковый индекс, round-trip save/load |
+| `test_fast_bplustree_index.cpp` | `FastBPlusTreeTableIndexTest` (5) | рабочий индекс на `FastBPlusTree` через `TableIndexBase`: сверка с `MapColumnIndex` при случайных insert/erase/update/compact (числа и TEXT), сохранение привязок через `load_from_file`, все типы колонок, общий `attach_index` |
 | `test_hash_table.cpp` | `HashTableTest` (20) | `open_addr_hash_table.hpp`: insert/get/update/contains/remove/tombstones/rehash/probing |
 
 ## 2. Инвентарь бенчмарков (`benchmarks/`, включается `WITH_BENCHMARK=ON`)
@@ -63,7 +65,7 @@
 
 | Инструмент | Статус в этой среде | Применение |
 | --- | --- | --- |
-| **Doxygen 1.18.0** (`mingw-w64-ucrt-x86_64-doxygen`, MSYS2 UCRT64) | **установлен и запущен** | сгенерировано 221 HTML-страница в `build-release/docs/html`, 0 предупреждений; главная страница — `docs/README.md`, справочник классов из `@brief` комментариев и `docs/*.md`; цель `docs` подключена опционально в `CMakeLists.txt` |
+| **Doxygen 1.18.0** (`mingw-w64-ucrt-x86_64-doxygen`, MSYS2 UCRT64) | **установлен и запущен** | сгенерировано 231 HTML-страница в `build-release/docs/html`, 0 предупреждений; главная страница — `docs/README.md`, справочник классов из `@brief` комментариев и `docs/*.md`; цель `docs` подключена опционально в `CMakeLists.txt` |
 | **Google Benchmark** (`thirdparty/benchmark`) | установлен, включён в `msys2-gcc-release` | объективные замеры, JSON-вывод `--benchmark_format=json` для графиков/таблиц |
 | **Google Test** (`thirdparty/googletest`) | установлен, `WITH_TESTS=ON` | `--gtest_list_tests` как автоматический инвентарь тестов |
 | **Python + Markdown** | Python 3.14, `Markdown 3.11.4` | проверка/рендер Markdown, генерация индексов API при желании |
@@ -75,21 +77,5 @@
 $env:PATH = "C:\Program Files\CMake\bin;C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH
 cmake --preset msys2-gcc-release
 cmake --build --preset msys2-gcc-release --target docs
-# результат: build-release/docs/html/index.html (221 страница, 0 предупреждений)
+# результат: build-release/docs/html/index.html (245 страниц, 0 предупреждений)
 ```
-
-## 4. Что сделано в этой итерации
-
-- Дополнен каталог `docs/`: `README.md`, `code_architecture.md`, `tree_api.md`,
-  `storage_api.md`, `benchmarks.md`, `testing_and_docs_process.md`, `Doxyfile`, `Doxyfile.in`.
-  Существующие `Architecture.md` и `DS and algorithms.md` оставлены без изменений.
-- В `CMakeLists.txt` добавлена **опциональная** цель `docs` (через `find_package(Doxygen QUIET)`):
-  она не влияет на обычную сборку и тесты, но позволяет сгенерировать HTML, когда
-  Doxygen доступен.
-- В заголовки дерева и ключевые заголовки хранения добавлены Doxygen-комментарии
-  (`@brief`, `@param`, `@return`) для публичных классов/методов, чтобы сгенерированный
-  справочник совпадал с Markdown-описанием.
-- Добавлены бенчмарки `std::map` на вставку и range, изолированный бенчмарк виртуального вызова `TableIndexBase`, стресс-тест `FastBPlusTree` на чередование вставок/удалений.
-- Установлен Doxygen 1.18.0, сгенерирован и проверен HTML-справочник (0 предупреждений).
-- Зафиксированы актуальные результаты бенчмарков и сравнение «до/после» правок.
-

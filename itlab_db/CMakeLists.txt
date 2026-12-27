@@ -5,4 +5,6 @@ add_subdirectory(FastBPlusTree)
 create_project_lib_advanced(test_lib 
     WITH_SQL 
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/include"
+             "${CMAKE_CURRENT_SOURCE_DIR}/Table/include"
+             "${CMAKE_CURRENT_SOURCE_DIR}/FastBPlusTree/include"
 )

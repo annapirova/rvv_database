@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -94,6 +95,8 @@ public:
     bool erase_row(size_t logical_row);
     void set_cell(size_t logical_row, size_t column_index, const std::string& cell_text);
     std::string get_cell(size_t logical_row, size_t column_index) const;
+    // Доступ к TEXT-значению без копирования (только для DataType::TEXT)
+    std::string_view get_text_view(size_t logical_row, size_t column_index) const;
     void compact();
 
     // min/max по всем живым строкам конкретной колонки (агрегация zone maps чанков).
@@ -132,16 +135,16 @@ public:
     std::vector<size_t> filter_range(size_t column_index, const std::string& lower_text,
                                      const std::string& upper_text) const;
 
-    // Полное построение автономного индекса по живым строкам (через std::byte-маску)
+    // Полное построение автономного индекса на std::map по живым строкам (через std::byte-маску)
     template <typename ValueType>
-    ColumnIndex<ValueType> build_column_index(size_t column_index) const {
-        ColumnIndex<ValueType> index_data;
+    MapColumnIndex<ValueType> build_column_index(size_t column_index) const {
+        MapColumnIndex<ValueType> index_data;
         rebuild_column_index(index_data, column_index);
         return index_data;
     }
 
     template <typename ValueType>
-    void rebuild_column_index(ColumnIndex<ValueType>& index_data, size_t column_index) const {
+    void rebuild_column_index(MapColumnIndex<ValueType>& index_data, size_t column_index) const {
         check_column_index(column_index);
         index_data.clear();
         size_t logical_row = 0;
@@ -153,20 +156,31 @@ public:
         }
     }
 
-    // Привязка индекса к колонке: дальнейшие append_row/erase_row/set_cell
-    // обновляют его инкрементально (без полного сканирования таблицы).
+    // Универсальная привязка ЛЮБОЙ реализации TableIndexBase (std::map, FastBPlusTree,
+    // хэш-таблица, ART). factory воссоздаёт индекс того же типа после load_from_file.
     // Возвращает слот привязанного индекса для запросов find_by_index / range_by_index.
+    size_t attach_index(size_t column_index,
+                        std::unique_ptr<TableIndexBase> index,
+                        std::function<std::unique_ptr<TableIndexBase>(size_t)> factory);
+
+    template <typename IndexType>
+    size_t attach_index(size_t column_index) {
+        const auto create_index = [](size_t target_column) -> std::unique_ptr<TableIndexBase> {
+            return std::make_unique<IndexType>(target_column);
+        };
+        return attach_index(column_index, create_index(column_index), create_index);
+    }
+
+    // Привязка эталонного индекса на std::map для колонки типа ValueType.
+    // Дальнейшие append_row/erase_row/set_cell обновляют его инкрементально.
     template <typename ValueType>
     size_t attach_column_index(size_t column_index) {
-        check_column_index(column_index);
-        const auto create_index = [](size_t target_column) -> std::unique_ptr<TableIndexBase> {
-            return std::make_unique<TypedColumnIndexAdapter<ValueType>>(target_column);
-        };
-        attached_indexes_.push_back({column_index, create_index(column_index), create_index});
-        const size_t slot = attached_indexes_.size() - 1;
-        rebuild_attached_index(slot);
-        return slot;
+        return attach_index<TypedColumnIndexAdapter<ValueType>>(column_index);
     }
+
+    // Привязка индекса на FastBPlusTree к колонке любого типа (включая TEXT).
+    // Реализация и ограничения — в FastBPlusTreeIndexAdapter.h.
+    size_t attach_fast_bplustree_index(size_t column_index);
 
     size_t attached_index_count() const noexcept { return attached_indexes_.size(); }
     size_t attached_index_column(size_t index_slot) const { return attached_indexes_.at(index_slot).column_index; }

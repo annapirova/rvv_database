@@ -6,7 +6,7 @@
 #include <vector>
 
 TEST(ColumnIndexTest, InsertFindAndRange) {
-  ColumnIndex<int32_t> index;
+  MapColumnIndex<int32_t> index;
   index.insert(10, 5);
   index.insert(10, 1);
   index.insert(20, 2);
@@ -22,7 +22,7 @@ TEST(ColumnIndexTest, InsertFindAndRange) {
 }
 
 TEST(ColumnIndexTest, UpdateEraseAndClear) {
-  ColumnIndex<int64_t> index;
+  MapColumnIndex<int64_t> index;
   index.insert(7, 0);
   index.insert(7, 3);
   EXPECT_TRUE(index.update(7, 8, 3));
@@ -41,7 +41,7 @@ TEST(ColumnIndexTest, UpdateEraseAndClear) {
 }
 
 TEST(ColumnIndexTest, FixedStringKeysAreOrdered) {
-  ColumnIndex<FixedString32> index;
+  MapColumnIndex<FixedString32> index;
   index.insert(FixedString32("beta"), 2);
   index.insert(FixedString32("alpha"), 1);
   index.insert(FixedString32("gamma"), 3);
