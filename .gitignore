@@ -3,7 +3,7 @@
 ##
 ## Get latest from https://github.com/github/gitignore/blob/main/VisualStudio.gitignore
 
-[Bb]uild/
+[Bb]uild*/
 
 # User-specific files
 *.rsuser
@@ -12,8 +12,8 @@
 *.userosscache
 *.sln.docstates
 *.env
-build/
 thirdparty/
+.vscode/
 
 # User-specific files (MonoDevelop/Xamarin Studio)
 *.userprefs
